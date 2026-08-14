@@ -19,6 +19,24 @@ task compilePlugin(type: Exec) {
     inputs.file sourceFile
     outputs.file gccBridgePlugin
 
+    // Плагин к GCC собирается только gcc-4.7: интерфейс плагинов привязан к
+    // версии компилятора. Без него нельзя перевести C и Fortran в байт-код,
+    // но всё, что написано на Java, к этому отношения не имеет.
+    //
+    // Задача при этом попадает в граф даже там, где ничего компилировать не
+    // надо: gradle/package.gradle объявляет её зависимостью make, а onlyIf у
+    // make отменяет только действия самой задачи, но не её зависимости. Без
+    // этой проверки отсутствие gcc-4.7 роняло сборку любого пакета, даже
+    // целиком написанного на R.
+    onlyIf {
+        if (!rootProject.ext.gcc47Available) {
+            logger.lifecycle("gcc-4.7 не найден, плагин gcc-bridge не собирается; " +
+                    "модули на C и Fortran берутся готовыми")
+            return false
+        }
+        return true
+    }
+
     commandLine 'sh', '-c', "${gcc} -shared -xc++ -I `${gcc} -print-file-name=plugin`/include -fPIC -fno-rtti -O2 ${sourceFile} -lstdc++ -shared-libgcc -o ${gccBridgePlugin}"
 
 }

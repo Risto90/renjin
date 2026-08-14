@@ -44,6 +44,13 @@ task combinedJavadocJar(type: Jar) {
 }
 
 task jarWithDependencies(type: Jar) {
+    // Без этого в архив попадают все копии повторяющихся классов, а они здесь
+    // неизбежны: несколько зависимостей несут одни и те же классы gcc-bridge и
+    // BLAS. Обычной JVM это безразлично — она берёт первую попавшуюся, — но
+    // d8, переводящий байт-код в dex для Android, на повторяющемся классе
+    // отказывается работать вовсе: «type is defined multiple times».
+    // То есть без этой строки jar нельзя положить в приложение под Android.
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from { configurations.compile.collect { it.isDirectory() ? it : zipTree(it) } }
     with jar
     classifier 'jar-with-dependencies'

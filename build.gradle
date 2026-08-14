@@ -8,12 +8,20 @@
 
 buildscript {
   repositories {
+    // mavenCentral впереди портала плагинов: nebula-ospackage лежит и там,
+    // а портал отдаёт сами артефакты с отдельного хоста
+    // (plugins-artifacts.gradle.org), до которого в закрытых сетях доступа
+    // может не быть — и тогда не собирается вообще ничего.
+    mavenCentral()
     maven { url "https://plugins.gradle.org/m2/" }
     maven { url "https://nexus.bedatadriven.com/content/groups/public" }
   }
   dependencies {
-    classpath "gradle.plugin.nl.javadude.gradle.plugins:license-gradle-plugin:0.14.0"
-    classpath "org.owasp:dependency-check-gradle:4.0.2"
+    // license-gradle-plugin и dependency-check-gradle убраны: ни тот, ни
+    // другой нигде не применяются (apply plugin для них нет ни в одном
+    // build.gradle), а достать их можно только с портала плагинов Gradle,
+    // который отдаёт артефакты с отдельного хоста. Из-за них не собиралось
+    // ничего вообще, включая чистые java-модули.
     classpath "com.netflix.nebula:gradle-ospackage-plugin:8.4.1"
   }
 }
@@ -35,6 +43,73 @@ ext {
     gccBridgePlugin = "$projectDir/tools/gcc-bridge/compiler/build/bridge.so"
     gnuHomeDir = rootProject.file('tools/gnur-installation/src/main/resources')
 
+}
+
+// Сборка без gcc-4.7.
+//
+// Модули math (appl, blas, lapack, nmath) — это C и Fortran из GNU R,
+// переведённые в байт-код JVM через gcc-bridge. Bridge — это плагин к
+// компилятору, а плагины GCC привязаны к версии: собрать его можно только
+// gcc-4.7, компилятором 2012 года, которого в современных дистрибутивах нет.
+// Из-за одного этого не собиралось ничего вообще, включая чистую Java:
+// core зависит от math по проектным ссылкам, и любая задача тянула за собой
+// компиляцию плагина.
+//
+// Разделяем два слоя. Всё, что написано на Java — интерпретатор, компилятор,
+// упаковщик, движок скриптов — собирается обычным JDK. Слой C и Fortran
+// берётся готовыми артефактами, потому что менять его в здравом уме никто не
+// станет: это BLAS, LAPACK и nmath, они не менялись десятилетиями.
+//
+// Включается само, когда gcc-4.7 в системе нет. Принудительно:
+//   -PnativeFromRepo=true   всегда брать готовые
+//   -PnativeFromRepo=false  всегда собирать из исходников
+ext.gcc47Available = {
+    try {
+        return "sh -c 'command -v gcc-4.7'".execute().waitFor() == 0
+    } catch (Exception ignored) {
+        return false
+    }
+}()
+ext.nativeFromRepo = project.hasProperty('nativeFromRepo') ?
+        project.property('nativeFromRepo').toBoolean() : !gcc47Available
+ext.nativeVersion = project.hasProperty('nativeVersion') ?
+        project.property('nativeVersion') : '3.5-beta76'
+
+if (nativeFromRepo) {
+    logger.lifecycle("gcc-4.7 нет: модули с C и Fortran берутся готовыми " +
+            "(org.renjin:*:${nativeVersion}), всё остальное собирается из исходников")
+    allprojects {
+        configurations.all {
+            resolutionStrategy.dependencySubstitution {
+                // math:* — C и Fortran из GNU R; tools:gnur-runtime — прослойка
+                // к ним; пакеты grDevices, graphics, grid, splines и stats
+                // несут собственный C из GNU R.
+                [':math:appl'          : 'renjin-appl',
+                 ':math:blas'          : 'renjin-blas',
+                 ':math:lapack'        : 'renjin-lapack',
+                 ':math:nmath'         : 'renjin-nmath',
+                 ':tools:gnur-runtime' : 'renjin-gnur-runtime',
+                 ':packages:grDevices' : 'grDevices',
+                 ':packages:graphics'  : 'graphics',
+                 ':packages:grid'      : 'grid',
+                 ':packages:splines'   : 'splines',
+                 ':packages:stats'     : 'stats'].each { path, artifact ->
+                    substitute(project(path))
+                            .because('нет gcc-4.7')
+                            .with(module("org.renjin:$artifact:${rootProject.ext.nativeVersion}"))
+                }
+
+                // Обратная подстановка, и она здесь главная. Готовые пакеты
+                // тянут за собой опубликованный renjin-core, и без этой строки
+                // в сборке оказались бы два ядра сразу — наше и чужое, — а в
+                // fat jar два набора одних и тех же классов. Правка ядра при
+                // этом могла бы просто не попасть в результат.
+                substitute(module("org.renjin:renjin-core"))
+                        .because('ядро собирается из исходников')
+                        .with(project(':core'))
+            }
+        }
+    }
 }
 
 allprojects {
