@@ -186,6 +186,44 @@ public class BaseFrame implements Frame {
     return false;
   }
   
+  /**
+   * Fallback source for base package resources.
+   *
+   * Renjin keeps the base package as ~1700 resources inside the jar, and some
+   * of them are named with a leading dot -- .onLoad.RData among them. On
+   * Android those never reach the application: the packager silently drops
+   * files whose name starts with a dot, so the class loader finds 1492 of the
+   * resources and none of the hidden ones. Renjin then fails while building a
+   * session, which looks like a broken interpreter rather than a missing file.
+   *
+   * Rather than guess where the host keeps them, we let the host say. An
+   * application that packs those resources elsewhere -- an asset archive, a
+   * file in its own storage -- installs a provider here and Renjin asks it
+   * whenever the class loader comes up empty.
+   *
+   * Null by default: on every platform where the class loader works, nothing
+   * changes at all.
+   */
+  /* Полное имя нарочно: Function в этом файле — это функция R
+     (org.renjin.sexp.Function), и импорт одноимённого типа из guava перекрыл
+     бы её вместе с половиной класса. */
+  private static volatile org.renjin.repackaged.guava.base.Function<String, InputStream>
+      fallbackResourceProvider = null;
+
+  public static void setFallbackResourceProvider(
+      org.renjin.repackaged.guava.base.Function<String, InputStream> provider) {
+    fallbackResourceProvider = provider;
+  }
+
+  private static InputStream openFallback(String resourcePath) {
+    org.renjin.repackaged.guava.base.Function<String, InputStream> provider =
+        fallbackResourceProvider;
+    if(provider == null) {
+      return null;
+    }
+    return provider.apply(resourcePath);
+  }
+
   public void load(Context context) throws IOException {
     Iterable<NamedValue> frame = LazyLoadFrame.load(context, new org.renjin.repackaged.guava.base.Function<String, InputStream>() {
 
@@ -193,6 +231,9 @@ public class BaseFrame implements Frame {
       public InputStream apply(String name) {
         String resourcePath = "/org/renjin/base/" + name;
         InputStream in = getClass().getResourceAsStream(resourcePath);
+        if(in == null) {
+          in = openFallback(resourcePath);
+        }
         if(in == null) {
           throw new RuntimeException("Could not open resource " + resourcePath);
         }
