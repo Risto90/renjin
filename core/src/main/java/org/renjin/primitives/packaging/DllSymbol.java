@@ -51,7 +51,10 @@ public class DllSymbol {
   }
 
   private final String name;
-  private final MethodHandle methodHandle;
+  /* Либо дескриптор дан сразу, либо хранится метод, из которого он будет
+     построен при первом обращении. */
+  private volatile MethodHandle methodHandle;
+  private final Method method;
   private final Optional<Convention> convention;
   private final boolean registered;
 
@@ -62,6 +65,7 @@ public class DllSymbol {
     }
     this.name = name;
     this.methodHandle = methodHandle;
+    this.method = null;
     this.convention = Optional.of(convention);
     this.registered = registered;
   }
@@ -75,18 +79,29 @@ public class DllSymbol {
     this(Optional.of(convention), method);
   }
 
+  /**
+   * Создаёт символ по найденному методу.
+   *
+   * Дескриптор здесь намеренно не строится.
+   *
+   * Регистрация символов библиотеки и их вызов — разные мгновения, и
+   * дескриптор нужен только второму. Строить его наперёд значит прогонять
+   * через java.lang.invoke каждый символ каждого загружаемого пакета,
+   * независимо от того, позовёт ли его кто-нибудь. На Android это
+   * смертельно: в ART java.lang.invoke реализован лишь отчасти, и
+   * MethodHandles.publicLookup().unreflect() падает внутри MethodType на
+   * пустой ссылке. Пакет, чьи подпрограммы никто не трогает, из-за этого не
+   * загружается вовсе — странная цена за функции, которых не просили.
+   *
+   * Построенный по первому требованию, отказ (там, где он всё-таки
+   * случится) приходится на сам вызов, называет нужную подпрограмму и не
+   * мешает работать остальному.
+   */
   public DllSymbol(Optional<Convention> convention, Method method) {
     this.name = method.getName();
     this.registered = false;
     this.convention = convention;
-    try {
-      this.methodHandle = MethodHandles.publicLookup().unreflect(method);
-    } catch (IllegalAccessException e) {
-      throw new EvalException("Cannot access method '%s': %s", method.getName(), e.getMessage(), e);
-    }
-    if(this.methodHandle == null) {
-      throw new NullPointerException("unreflect() returned null for " + method);
-    }
+    this.method = method;
   }
 
   public String getName() {
@@ -94,7 +109,19 @@ public class DllSymbol {
   }
 
   public MethodHandle getMethodHandle() {
-    return methodHandle;
+    MethodHandle handle = methodHandle;
+    if(handle == null && method != null) {
+      try {
+        handle = MethodHandles.publicLookup().unreflect(method);
+      } catch (IllegalAccessException e) {
+        throw new EvalException("Cannot access method '%s': %s", method.getName(), e.getMessage(), e);
+      }
+      if(handle == null) {
+        throw new NullPointerException("unreflect() returned null for " + method);
+      }
+      methodHandle = handle;
+    }
+    return handle;
   }
 
   public Convention getConvention() {
